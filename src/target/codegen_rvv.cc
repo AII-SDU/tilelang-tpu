@@ -1089,9 +1089,10 @@ void CodeGenTileLangRVV::VisitExpr_(const CallNode *op, std::ostream &os) {
       this->PrintIndent();
       this->stream << "    size_t num_elements = min_cols;\n";
       this->PrintIndent();
+      const uint vl_eew = (src_info.rvv_eew > dst_info.rvv_eew) ? src_info.rvv_eew : dst_info.rvv_eew;
       this->stream << "    while (offset < num_elements) {\n";
       this->PrintIndent();
-      this->stream << "      size_t vl = __riscv_vsetvl_e" << src_info.rvv_eew << "m" << src_info.rvv_lmul << "(num_elements - offset);\n";
+      this->stream << "      size_t vl = __riscv_vsetvl_e" << vl_eew << "m" << src_info.rvv_lmul << "(num_elements - offset);\n";
       this->PrintIndent();
       
       // 源数据的加载指令（所有数据类型）
@@ -1123,25 +1124,34 @@ void CodeGenTileLangRVV::VisitExpr_(const CallNode *op, std::ostream &os) {
         throw std::runtime_error("Unsupported source dtype for copy: " + src_info.dtype);
       }
       this->PrintIndent();
-      if (src_info.dtype != dst_info.dtype){
-        if (src_info.dtype == "float" && dst_info.dtype == "_Float16") {
-          this->stream << "      float temp_f32[vl];\n";
+      const bool use_rvv_f16_to_f32 = (src_info.dtype == "_Float16" && dst_info.dtype == "float");
+      if (src_info.dtype != dst_info.dtype) {
+        if (use_rvv_f16_to_f32) {
+          this->stream << "      vfloat32m1_t data4 = __riscv_vfwcvt_f_f_v_f32m1(__riscv_vlmul_trunc_v_f16m1_f16mf2(data2), vl);\n";
+        } else {
+          const std::string src_vse_sfx =
+              (src_info.dtype == "_Float16") ? "f16m1" :
+              (src_info.dtype == "float")    ? "f32m1" :
+              (src_info.dtype == "int32_t")  ? "i32m1" :
+              (src_info.dtype == "uint32_t") ? "u32m1" :
+              (src_info.dtype == "int16_t")  ? "i16m1" :
+              (src_info.dtype == "uint16_t") ? "u16m1" :
+              (src_info.dtype == "int8_t")   ? "i8m1"  : "u8m1";
+          this->stream << "      " << src_info.dtype << " temp_src[vl];\n";
           this->PrintIndent();
-          this->stream << "      __riscv_vse32_v_f32m1(temp_f32, data" << src_info.elem_bytes << ", vl);\n";
+          this->stream << "      __riscv_vse" << src_info.rvv_eew << "_v_" << src_vse_sfx << "(temp_src, data" << src_info.elem_bytes << ", vl);\n";
           this->PrintIndent();
           this->stream << "      for (size_t idx = 0; idx < vl; idx++) {\n";
           this->PrintIndent();
-          this->stream << "        " << dst_info.dtype << "* dst_elem = (" << dst_info.dtype << "*)(dst_ptr + i * " 
+          this->stream << "        " << dst_info.dtype << "* dst_elem = (" << dst_info.dtype << "*)(dst_ptr + i * "
                       << dst_info.tensor_id << ".shape[3] * sizeof(" << dst_info.dtype << ") + (offset + idx) * sizeof(" << dst_info.dtype << "));\n";
           this->PrintIndent();
-          this->stream << "        *dst_elem = (" << dst_info.dtype << ")temp_f32[idx];\n";
+          this->stream << "        *dst_elem = (" << dst_info.dtype << ")temp_src[idx];\n";
           this->PrintIndent();
           this->stream << "      }\n";
-        } else {
-          this->stream << "      " << dst_info.rvv_type0 << " data" << dst_info.elem_bytes << " = __riscv_vfncvt_f_f_w_f" << dst_info.rvv_eew << "m" << dst_info.rvv_lmul << "(data" << src_info.elem_bytes << ", vl);\n";
         }
       }
-      if (!(src_info.dtype == "float" && dst_info.dtype == "_Float16")) {
+      if (src_info.dtype == dst_info.dtype || use_rvv_f16_to_f32) {
         if (dst_info.dtype == "_Float16") {
           this->stream << "      __riscv_vse16_v_f16m1((" << dst_info.dtype << "*)(dst_ptr + i * " 
                       << dst_info.tensor_id << ".shape[3] * sizeof(" << dst_info.dtype << ") + offset * sizeof(" << dst_info.dtype << ")), data" << dst_info.elem_bytes << ", vl);\n";
